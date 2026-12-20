@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101111">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; worker-src blob: data:; connect-src 'self' blob:; base-uri 'none'; object-src 'none'; form-action 'none'">
+<title>Демо</title>
+<style>body{background:#101111;color:#f7f9f8;margin:0}#message{margin:20vh auto;padding:24px;max-width:420px;text-align:center;font:16px/1.6 system-ui;color:#e1e5e4}</style>
+</head>
+<body>
+<div id="root"><p id="message" role="status">Загрузка…</p></div>
+<script type="module">
+const notice=document.querySelector('[role=status]')
+const denied='Нужна полная ссылка на демо. Откройте её целиком, включая часть после #.'
+function readLink(){
+ if(document.getElementById('message'))location.reload()
+}
+addEventListener('hashchange',readLink)
+async function start(){
+ const match=/^#\/([A-Za-z0-9_-]{43})(?:\/(?:trade|lab|help))?$/.exec(location.hash)
+ if(!match){notice.textContent=denied;return}
+ if(!window.crypto?.subtle){notice.textContent='Откройте ссылку по HTTPS в обычном браузере.';return}
+ const keyBytes=Uint8Array.from(atob(match[1].replaceAll('-','+').replaceAll('_','/')+'='), c=>c.charCodeAt(0))
+ const key=await crypto.subtle.importKey('raw',keyBytes,'AES-GCM',false,['decrypt'])
+ const response=await fetch('./payload.bin',{cache:'no-store',referrerPolicy:'no-referrer'})
+ if(!response.ok)throw new Error('File unavailable')
+ const encrypted=new Uint8Array(await response.arrayBuffer())
+ let decoded
+ try {
+  decoded=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:encrypted.subarray(0,12)},key,encrypted.subarray(12)))
+ } catch {notice.textContent=denied;return}
+ const header=decoded.indexOf(10)
+ const decoder=new TextDecoder()
+ const [jsSize,cssSize]=JSON.parse(decoder.decode(decoded.subarray(0,header)))
+ const first=header+1,second=first+jsSize,third=second+cssSize
+ removeEventListener('hashchange',readLink)
+ const style=document.createElement('style')
+ style.textContent=decoder.decode(decoded.subarray(second,third))
+ document.head.append(style)
+ globalThis.previewBase='/'+match[1]
+ globalThis.guideUrl=URL.createObjectURL(new Blob([decoded.subarray(third)],{type:'application/pdf'}))
+ const script=URL.createObjectURL(new Blob([decoded.subarray(first,second)],{type:'text/javascript'}))
+ try {await import(script)}finally{URL.revokeObjectURL(script)}
+}
+start().catch(()=>{notice.textContent='Не удалось загрузить демо. Обновите страницу или запросите новую ссылку.'})
+</script>
+</body>
+</html>
