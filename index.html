@@ -6,46 +6,92 @@
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#101111">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; worker-src blob: data:; connect-src 'self' blob:; base-uri 'none'; object-src 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; worker-src blob: data:; connect-src 'self' blob:; base-uri 'none'; frame-src blob:; object-src 'none'; form-action 'none'">
 <title>Демо</title>
-<style>body{background:#101111;color:#f7f9f8;margin:0}#message{margin:20vh auto;padding:24px;max-width:420px;text-align:center;font:16px/1.6 system-ui;color:#e1e5e4}</style>
+<style>
+body { margin:0; background:#101111; color:#f7f9f8; font:16px/1.5 system-ui,sans-serif }
+.message { margin:20vh auto; padding:24px; max-width:420px; text-align:center }
+.reader { height:100vh; height:100dvh; display:flex; flex-direction:column }
+.reader[hidden] { display:none }
+.bar { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:10px 16px }
+.download { color:#101111; background:#ffda54; border-radius:8px; padding:8px 14px; font-weight:600; text-decoration:none }
+.document { border:0; width:100%; flex:1; min-height:0 }
+</style>
 </head>
 <body>
-<div id="root"><p id="message" role="status">Загрузка…</p></div>
+<div id="root"><p class="message" data-status role="status">Загрузка…</p></div>
+<main class="reader" data-reader hidden>
+  <header class="bar">
+    <strong>Документ</strong>
+    <a class="download" data-download download="guide.pdf">Скачать PDF</a>
+  </header>
+  <iframe class="document" data-document title="Просмотр PDF" width="800" height="1000"></iframe>
+</main>
 <script type="module">
-const notice=document.querySelector('[role=status]')
-const denied='Нужна полная ссылка на демо. Откройте её целиком, включая часть после #.'
-function readLink(){
- if(document.getElementById('message'))location.reload()
+const notice = document.querySelector('[data-status]')
+const denied = 'Нужна полная ссылка с ключом доступа. Откройте её целиком, включая часть после #.'
+const reload = () => location.reload()
+addEventListener('hashchange', reload)
+
+/** @param {Uint8Array} bytes */
+function encode(bytes) {
+  return btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/, '')
 }
-addEventListener('hashchange',readLink)
-async function start(){
- const match=/^#\/([A-Za-z0-9_-]{43})(?:\/(?:trade|lab|help))?$/.exec(location.hash)
- if(!match){notice.textContent=denied;return}
- if(!window.crypto?.subtle){notice.textContent='Откройте ссылку по HTTPS в обычном браузере.';return}
- const keyBytes=Uint8Array.from(atob(match[1].replaceAll('-','+').replaceAll('_','/')+'='), c=>c.charCodeAt(0))
- const key=await crypto.subtle.importKey('raw',keyBytes,'AES-GCM',false,['decrypt'])
- const response=await fetch('./payload.bin',{cache:'no-store',referrerPolicy:'no-referrer'})
- if(!response.ok)throw new Error('File unavailable')
- const encrypted=new Uint8Array(await response.arrayBuffer())
- let decoded
- try {
-  decoded=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:encrypted.subarray(0,12)},key,encrypted.subarray(12)))
- } catch {notice.textContent=denied;return}
- const header=decoded.indexOf(10)
- const decoder=new TextDecoder()
- const [jsSize,cssSize]=JSON.parse(decoder.decode(decoded.subarray(0,header)))
- const first=header+1,second=first+jsSize,third=second+cssSize
- removeEventListener('hashchange',readLink)
- const style=document.createElement('style')
- style.textContent=decoder.decode(decoded.subarray(second,third))
- document.head.append(style)
- globalThis.previewBase='/'+match[1]
- globalThis.guideUrl=URL.createObjectURL(new Blob([decoded.subarray(third)],{type:'application/pdf'}))
- const script=URL.createObjectURL(new Blob([decoded.subarray(first,second)],{type:'text/javascript'}))
- try {await import(script)}finally{URL.revokeObjectURL(script)}
+
+/** Derive a PDF-only link from the demo key. Share the entire fragment with readers.
+ * @param {Uint8Array} bytes
+ */
+async function guideLink(bytes) {
+  const base = await crypto.subtle.importKey('raw', bytes, 'HKDF', false, ['deriveBits'])
+  const bits = await crypto.subtle.deriveBits({
+    name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32),
+    info: new TextEncoder().encode('preview/guide/v1')
+  }, base, 256)
+  return new URL('#/pdf/' + encode(new Uint8Array(bits)), location.href).href
 }
-start().catch(()=>{notice.textContent='Не удалось загрузить демо. Обновите страницу или запросите новую ссылку.'})
+
+async function start() {
+  const pdf = /^#\/pdf\/([\w-]{43})$/.exec(location.hash)
+  const match = pdf ?? /^#\/([\w-]{43})(?:\/(?:trade|lab|help))?$/.exec(location.hash)
+  if (!match) { notice.textContent = denied; return }
+  if (!window.crypto?.subtle) { notice.textContent = 'Откройте ссылку по HTTPS в обычном браузере.'; return }
+  const bytes = Uint8Array.from(atob(match[1].replaceAll('-','+').replaceAll('_','/')+'='), c => c.charCodeAt(0))
+  if (encode(bytes) !== match[1]) { notice.textContent = denied; return }
+  const key = await crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['decrypt'])
+  const response = await fetch(pdf ? './guide.bin' : './payload.bin', {
+    cache: 'no-store', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(30000)
+  })
+  if (!response.ok) throw new Error('File unavailable')
+  const encrypted = new Uint8Array(await response.arrayBuffer())
+  let decoded
+  try {
+    decoded = new Uint8Array(await crypto.subtle.decrypt(
+      {name:'AES-GCM', iv:encrypted.subarray(0,12)}, key, encrypted.subarray(12)
+    ))
+  } catch { notice.textContent = denied; return }
+  if (pdf) {
+    const url = URL.createObjectURL(new Blob([decoded], {type:'application/pdf'}))
+    document.title = 'Документ · PDF'
+    document.querySelector('[data-download]').href = url
+    document.querySelector('[data-document]').src = url
+    notice.hidden = true
+    document.querySelector('[data-reader]').hidden = false
+    return
+  }
+  const header = decoded.indexOf(10)
+  const decoder = new TextDecoder()
+  const [jsSize, cssSize] = JSON.parse(decoder.decode(decoded.subarray(0, header)))
+  const first = header + 1, second = first + jsSize, third = second + cssSize
+  globalThis.guideUrl = await guideLink(bytes)
+  removeEventListener('hashchange', reload)
+  const style = document.createElement('style')
+  style.textContent = decoder.decode(decoded.subarray(second, third))
+  document.head.append(style)
+  globalThis.previewBase = '/' + match[1]
+  const script = URL.createObjectURL(new Blob([decoded.subarray(first, second)], {type:'text/javascript'}))
+  try { await import(script) } finally { URL.revokeObjectURL(script) }
+}
+start().catch(() => { notice.textContent = 'Не удалось загрузить файл. Обновите страницу или запросите новую ссылку.' })
 </script>
 </body>
 </html>
